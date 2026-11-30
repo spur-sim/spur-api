@@ -97,7 +97,7 @@ async def test_an_editor_can_build_valid_projects_from_it(client):
             component(track, collection={"type": t["name"], "key": "zone"})
         ]
 
-    assert len(projects) == 8 + 5 + 1
+    assert len(projects) == 9 + 5 + 1
     for label, components in projects.items():
         resp = await client.post("/v1/validate", json={**envelope, "components": components})
         assert resp.json() == {"valid": True, "issues": []}, label

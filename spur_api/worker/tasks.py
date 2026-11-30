@@ -1,10 +1,14 @@
+import logging
 from datetime import datetime, timezone
 from uuid import UUID
 
 from spur_api.db.models import ProjectRow, RunEventRow, SimulationRunRow
 from spur_api.db.session import get_session_factory
 from spur_api.schemas.run import RunStatus
+from spur_api.services.runs_service import analyze_and_store
 from spur_api.worker.runner import SpurRunner
+
+logger = logging.getLogger(__name__)
 
 
 async def run_simulation(ctx, run_id: str) -> None:
@@ -75,6 +79,17 @@ async def run_simulation(ctx, run_id: str) -> None:
             run_row.finished_at = datetime.now(timezone.utc)
             await db.commit()
             return
+
+        # Work the results out before saying the run is done, so that they are
+        # ready when it is. They can be worked out later, so a failure here is
+        # not a failed run. A run without a snapshot is analysed against its
+        # live project, which can still change, so is not kept.
+        if run_row.spec_snapshot is not None:
+            try:
+                async with db.begin_nested():
+                    await analyze_and_store(db, run_row.id)
+            except Exception:  # noqa: BLE001
+                logger.exception("Could not keep the results of run %s", run_id)
 
         run_row.status = (
             RunStatus.CANCELLED if outcome == "cancelled" else RunStatus.COMPLETED

@@ -173,6 +173,9 @@ definitions. Trains are held to their schedule, so delays are never negative.
 
 - A run that is still `queued` returns `409`. A run that is running, cancelled or failed
   reports the metrics of the events it has produced so far, with its `status`.
+- A finished run's results are kept (at the default threshold) in the `run_results` table, so
+  they are only worked out once. Its rows can be deleted at any time and are made again when
+  next asked for; delete them all if a new spur changes what the figures mean.
 - Delays are measured against the project as it was **when the run was submitted**: each run
   keeps a copy of the project spec, so editing a project afterwards doesn't change the results
   of earlier runs, and a run that was queued before an edit still runs the old version. The
