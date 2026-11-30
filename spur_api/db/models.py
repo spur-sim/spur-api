@@ -99,6 +99,25 @@ class SimulationRunRow(Base):
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
 
+class RunResultsRow(Base):
+    """What `analyze` made of a finished run, at the default on-time threshold.
+
+    A finished run's events never change, so this only spares working them
+    out again: rows can be deleted at any time and are made again on demand.
+    If a new spur changes what the figures mean, delete them all.
+    """
+
+    __tablename__ = "run_results"
+
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("simulation_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    # A RunSummary without its status, and the list of Visits, as JSON. Kept
+    # apart so that a summary can be read without the much larger visits.
+    summary: Mapped[dict] = mapped_column(JSONB)
+    visits: Mapped[list] = mapped_column(JSONB)
+
+
 class RunEventRow(Base):
     __tablename__ = "run_events"
 

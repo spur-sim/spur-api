@@ -1,10 +1,12 @@
 from uuid import UUID
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import delete, update
 
-from spur_api.db.models import SimulationRunRow
+from spur_api.db.models import RunResultsRow, SimulationRunRow
 from spur_api.db.session import get_session_factory
+from spur_api.schemas.run import RunStatus
+from spur_api.services import runs_service
 
 UNTIL = 36900  # a full service day; trains are idle in the yards before ~20850
 MISSING = "00000000-0000-0000-0000-000000000000"
@@ -242,8 +244,93 @@ class TestSpecSnapshot:
                 .where(SimulationRunRow.id == UUID(run["id"]))
                 .values(spec_snapshot={**line4_project_dict, "trains": []})
             )
+            # Nor are there results from before.
+            await db.execute(delete(RunResultsRow))
             await db.commit()
 
         resp = await client.get(f"/v1/runs/{run['id']}/summary")
         assert resp.status_code == 422
         assert "do not match its project" in resp.json()["detail"]
+
+
+class TestKeptResults:
+    async def _kept(self, run_id):
+        async with get_session_factory()() as db:
+            return await db.get(RunResultsRow, UUID(run_id))
+
+    def _no_analysis(self, monkeypatch):
+        def analyze(*args):
+            raise AssertionError("worked out again")
+
+        monkeypatch.setattr(runs_service, "analyze", analyze)
+
+    async def test_the_worker_keeps_them_and_requests_read_them_back(
+        self, client, run_worker, line4_project_dict, monkeypatch
+    ):
+        project_id = await _project(client, line4_project_dict)
+        run = await _completed_run(client, run_worker, project_id)
+        kept = await self._kept(run["id"])
+        assert kept is not None
+        url = f"/v1/runs/{run['id']}"
+
+        async def results():
+            return [
+                (await client.get(f"{url}/{path}")).json()
+                for path in ("summary", "visits?limit=10000")
+            ]
+
+        # Without the kept results they are worked out, and kept again.
+        read_back = await results()
+        async with get_session_factory()() as db:
+            await db.execute(delete(RunResultsRow))
+            await db.commit()
+        assert await results() == read_back
+        again = await self._kept(run["id"])
+        assert (again.summary, again.visits) == (kept.summary, kept.visits)
+
+        self._no_analysis(monkeypatch)
+        assert await results() == read_back
+
+    async def test_outdated_ones_are_replaced(
+        self, client, run_worker, line4_project_dict
+    ):
+        project_id = await _project(client, line4_project_dict)
+        run = await _completed_run(client, run_worker, project_id)
+        kept = await self._kept(run["id"])
+        async with get_session_factory()() as db:
+            await db.execute(update(RunResultsRow).values(summary={}, visits=[{}]))
+            await db.commit()
+        for path in ("summary", "visits"):
+            assert (await client.get(f"/v1/runs/{run['id']}/{path}")).status_code == 200
+        again = await self._kept(run["id"])
+        assert (again.summary, again.visits) == (kept.summary, kept.visits)
+
+    async def test_a_run_still_going_is_not_kept(
+        self, client, run_worker, line4_project_dict
+    ):
+        project_id = await _project(client, line4_project_dict)
+        run = await _completed_run(client, run_worker, project_id)
+        async with get_session_factory()() as db:
+            await db.execute(delete(RunResultsRow))
+            await db.execute(update(SimulationRunRow).values(status=RunStatus.RUNNING))
+            await db.commit()
+        assert (await client.get(f"/v1/runs/{run['id']}/summary")).status_code == 200
+        assert await self._kept(run["id"]) is None
+
+    async def test_a_failure_to_keep_them_does_not_fail_the_run(
+        self, client, run_worker, line4_project_dict, monkeypatch
+    ):
+        project_id = await _project(client, line4_project_dict)
+        run = await _submit(client, project_id, until=UNTIL, seed=1)
+        with monkeypatch.context() as m:
+            self._no_analysis(m)
+            await run_worker(run["id"])
+        got = (await client.get(f"/v1/runs/{run['id']}")).json()
+        assert got["status"] == "completed"
+        assert await self._kept(run["id"]) is None
+
+    async def test_they_go_with_their_run(self, client, run_worker, line4_project_dict):
+        project_id = await _project(client, line4_project_dict)
+        run = await _completed_run(client, run_worker, project_id)
+        assert (await client.delete(f"/v1/runs/{run['id']}")).status_code == 204
+        assert await self._kept(run["id"]) is None
